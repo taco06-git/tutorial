@@ -1,0 +1,768 @@
+Jenkins cicd project - https://www.youtube.com/watch?v=NnkUGzaqqOc&t=1939s
+GitHub: https://github.com/taco06-git/BOARDGAME1 (private)
+  
+  
+
+
+
+1. install docker on SonarQube and nexus server 
+=================================================
+
+$ vi install_docker.sh
+-------------------
+# Add Docker's official GPG key:
+sudo apt-get update
+sudo apt-get install ca-certificates curl -y
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+
+# Add the repository to Apt sources:
+echo \
+  "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu \
+  $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}") stable" | \
+  sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+sudo apt-get update
+sudo apt-get install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin -y
+sudo usermod -aG docker $USER
+newgrp docker
+#chmod 666 /var/run/docker.sock
+
+$ chmod +x install_docker.sh   && ./install_docker.sh
+------------------------------------------------------------------
+
+
+2. Install SonarQube on SonarQube server # Default username: admin pass: admin ;; port : 9000
+================================================================================
+
+$ vi install_sonar.sh 
+---------------------
+docker run -d --name sonar -p 9000:9000 sonarqube:lts-community
+# hostport:containerport
+
+$ chmod +x install_sonar.sh && ./install_sonar.sh
+$ docker ps
+
+## Configure SonarQube server in Jenkins 
+-----------------------------------------
+SonarQube Scanner:
+-------------------
+Manage Jenkins\ Tools\SonarQube Scanner installations\Add SonarQube Scanner
+ -  Name : sonar-scanner - install Automatically  - install from Maven Central
+    Version: SonarQube Scanner 5.01
+
+SonarQube Server:
+
+To complete server setup we need a token from SonarQube application and add it as a secret text in Manage Jenkins\Credentials
+
+get the secret first , go to SonarQube application---Administration--Security--Users--Token--ADD token name and expiry--Generate
+name: sonar-token ;; token : squ_61f54a02d798f233de42d0bd64f58553e6cb722f 
+
+>> Manage Jenkins\Credentials\System\Global credentials (unrestricted\ Add Credentials
+   KIND : Secret text
+   Secret: squ_61f54a02d798f233de42d0bd64f58553e6cb722f 
+   ID: sonar-token 
+
+
+Manage Jenkins\ System \ SonarQube servers - 
+Name: sonar
+SERVER URL : http://34.148.107.47:9000
+SERVER Authentication Token : sonar-token
+
+in Jenkins file :
+
+ environment {
+        // sonar-scanner is a third part tool so we need to define variable
+          SCANNER_HOME = tool 'sonar-scanner'
+    } 
+
+ stage('SonarQube Analysis') {
+            steps {
+                 withSonarQubeEnv('sonar') {   ///- pipeline syntax: withSonarQubeEnv: Prepare SonarQube Scanner Environment
+                        sh '''             /// remove everything between parenthesis withSonarQubeEnv(credentialsId: 'sonar-token') n add sonar
+                          $SCANNER_HOME/bin/sonar-scanner -Dsonar.projectName=BoardGame \
+                          -Dsonar.projectKey=BoardGame \
+                          -Dsonar.java.binaries=.
+                        '''
+                 }
+            }
+       }
+
+
+  
+For QualityGate: 
+
+ // For quality Gate you need to confgure webhook
+SonarQube application : Administration-Configuration-Webhooks-Create
+Name:  jenkins
+URL:  http://35.221.62.140:8080/sonarqube-webhook
+
+
+Jenkins : Refer pipeline syntax - Snippet Generator - waitForQualityGate
+
+  stage('Quality Gate') {
+            steps {
+                 script {
+                     waitForQualityGate abortPipeline: false, credentialsId: 'sonar-token'
+                 }
+                
+            }
+        } 
+
+----------------------------------------------------------------
+
+
+3. Install Nexux on Nexus Server  # Default username: admin pass:  cat /sonatype-work/nexus3/admin.password ;; PORT : 8081
+=============================================================================================================
+
+$ vi install_nexus.sh
+
+docker run -d --name NEXUS -p 8081:8081 sonatype/nexus3
+# hostport:containerport
+
+$ chmod +x install_nexus.sh && ./install_nexus.sh
+$ docker ps
+
+# user : admin ;; For password :--  cat /sonatype-work/nexus3/admin.password
+$ docker exec -it NEXUS bash
+bash$ cd sonatype-work/nexus3
+bash$ cat admin.password --> 1ee12174-2ae6-489d-a6d4-d77f687a2af7  # this is  the password
+
+
+go to nexus app , copy maven releases repository direct url  n open  pom.xml
+and paste in both places as shown below :-
+
+         <distributionManagement>
+        <repository>
+            <id>maven-releases</id>
+            <url>http://34.23.118.231:8081/repository/maven-releases/</url>
+        </repository>
+        <snapshotRepository>
+            <id>maven-snapshots</id>
+            <url>http://34.23.118.231:8081/repository/maven-releases/</url>
+        </snapshotRepository>
+    </distributionManagement>
+
+
+we need to share password of nexus with Jenkins , thats why we installed plugin in jenkins : "config file provider "
+go to ManageJenkins -- Managed Files --Add a new config
+select - Global Maven Settings.xml   (because we r using java)
+         id :  global-settings  , click on Next --> drop down , in the content you will see a configuration file 
+          
+  go to server block 
+
+        <server>
+          <id>maven-releases</id>
+          <username>admin</username>
+          <password>adminadmin</password>
+        </server>
+
+we need the same block for maven-snapshots also so copy n paste the same block n update
+          <server>
+          <id>maven-snapshots</id>
+          <username>admin</username>
+          <password>adminadmin</password>
+        </server>
+
+click on save n submit 
+
+Now in Jenkins pipeline : Pipeline Syntax : withMaven: Provide Maven environment
+Maven = Maven3
+JDK = JDK17
+GlobalMavenSettingsConfig : MyGlobalsettings  ---> generate pipeline script 
+
+withMaven(globalMavenSettingsConfig: 'global-settings', jdk: 'jdk17', maven: 'maven3', mavenSettingsConfig: '', traceability: true) {
+    sh "mvn deploy"
+}
+// sample config file 
+
+---------------------------
+
+
+
+----------------------------------------------------------------------------------------------------------------------
+
+4. Install TRIVY ON JENKINS SERVER  -- scan the filesystem to find vulnerability in dependency pom.xml [dependency check]
+                                    -- any sensitive data in my git hub repo which is in my Jenkins project
+------------------------------------------
+
+$ vi install_trivy.sh
+sudo apt update -y
+sudo apt-get install wget gnupg
+wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | sudo tee /usr/share/keyrings/trivy.gpg > /dev/null
+echo "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb generic main" | sudo tee -a /etc/apt/sources.list.d/trivy.list
+sudo apt-get update -y
+sudo apt-get install trivy -y
+
+$ chmod +x install_trivy.sh && ./install_trivy.sh
+$ trivy --version
+  Version: 0.64.1
+
+## trivy fs --format table -o trivy-fs-report.html .  // . is the current dir, where trivy will store the report
+
+
+ 5. Install Jenkins on the Jenkins server #ver: Jenkins 2.516.1
+==================================================================
+
+$ vi install_jenkins.sh
+
+# Dependency JAVA - install anything above java17
+sudo apt install openjdk-21-jre-headless -y
+
+sudo wget -O /etc/apt/keyrings/jenkins-keyring.asc \
+  https://pkg.jenkins.io/debian-stable/jenkins.io-2023.key
+echo "deb [signed-by=/etc/apt/keyrings/jenkins-keyring.asc]" \
+  https://pkg.jenkins.io/debian-stable binary/ | sudo tee \
+  /etc/apt/sources.list.d/jenkins.list > /dev/null
+sudo apt-get update
+sudo apt-get install jenkins -y
+sudo systemctl enable jenkins
+sudo systemctl start jenkins
+sudo systemctl status jenkins
+
+$  chmod +x install_jenkins.sh && ./install_jenkins.sh
+
+password : 
+$ sudo cat /var/lib/jenkins/secrets/initialAdminPassword
+9413ea531e5d47b3bd59eb0c3ae565c7
+
+
+PLUGINS TO INSTALL:
+-------------------
+Maven Integration
+Eclipse Temurin Installer
+Config File Provider 
+Pipeline Maven Integration
+SonarqubeScanner
+Docker
+DockerPipeline
+Kubernetes
+KubernetesCli
+KubernetesClientApi
+KubernetesCredentials
+
+
+============================================================================================================================
+
+
+monitoring :-   PUBLIC IP : http://34.85.131.58/
+-----------------------------------
+
+----------------------------------------------------------------------------------------
+
+GIT :
+
+1. Create a PRIVATE REPO : BOARDGAME1 and create personal access TOKEN
+https://github.com/taco06-git/BOARDGAME1.git
+
+PAN : Click on GIT PROFILE IMAGE TOP RIGHT---Settings----<>Developer Setting-->Personal Access Token (classic)
+ghpXXXXXXXXXXXXXXXXXXX
+
+REMEMBER Personal Access Token  the same way as PASSWORD , so don't put it in secrets in Jenkins , 
+
+>> Manage Jenkins\Credentials\System\Global credentials (unrestricted\ Add Credentials
+   KIND : Username with password
+   username : taco06-git
+   password: ghp_XXXXXXXXXXXXXXXXXXXXXXXXX
+   ID: git-cred
+
+
+Docker:
+============
+
+Pipeline Syntax --> withDockerRegistry: Sets up Docker Registry Endpoint 
+
+        >> Registry credentials  --> Kind username with password : username : utube password : 00000 , id : docker-cred --> generate pipeline script
+// This step should not normally be used in your script. Consult the inline help for details.
+
+withDockerRegistry(credentialsId: 'docker-cred') {
+    // some block
+}
+
+pipeline: stage('Build n Tag Docker Image') {
+            steps {
+                script {
+                    withDockerRegistry(credentialsId: 'docker-cred') {
+                      sh "docker build -t utube/boardgame:latest ."
+                    }
+                }
+            }
+      } 
+      stage('Docker Image Scan') {
+            steps {
+               sh "trivy image --format table -o trivy-image-report.html utube/boardgame:latest " 
+            }
+       }
+       stage('Push to Docker HUB') {
+            steps {
+                script {
+                    withDockerRegistry(credentialsId: 'docker-cred') {
+                      sh "docker push utube/boardgame:latest "
+                    }
+                }
+            }
+      } 
+      
+    =======================================
+
+kubernete:
+---------------
+
+serviceaccount:
+----------------------
+
+$ cat sa.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: jenkins
+  namespace: webapps
+
+
+ROLE :
+
+$ cat role.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: app-role
+  namespace: webapps
+rules:
+  - apiGroups:
+        - ""
+        - apps
+        - autoscaling
+        - batch
+        - extensions
+        - policy
+        - rbac.authorization.k8s.io
+    resources:
+      - pods
+      - secrets
+      - componentstatuses
+      - configmaps
+      - daemonsets
+      - deployments
+      - events
+      - endpoints
+      - horizontalpodautoscalers
+      - ingress
+      - jobs
+      - limitranges
+      - namespaces
+      - nodes
+      - pods
+      - persistentvolumes
+      - persistentvolumeclaims
+      - resourcequotas
+      - replicasets
+      - replicationcontrollers
+      - serviceaccounts
+      - services
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+
+ROLE: 
+------------
+
+$ cat binding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: app-rolebinding
+  namespace: webapps
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: app-role
+subjects:
+- namespace: webapps
+  kind: ServiceAccount
+  name: jenkins
+
+
+
+service account token type secret 
+-------------------------------------------
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/service-account-token
+metadata:
+  name: mysecretname
+  namespace: webapps
+  annotations:
+    kubernetes.io/service-account.name: jenkins
+
+$ k describe secret mysecretname -n webapps
+
+eyJhbGciOiJSUzI1NiIsImtpZCI6InBaamZ5QmxyejhMRGdWQWJGYlJtS25xRnFvd29GSUtvVzQ0NzRoOHhtNGcifQ.eyJpc3MiOiJrdWJlcm5ldGVzL3NlcnZpY2VhY2NvdW50Iiwia3ViZXJuZXRlcy5pby9zZXJ2aWNlYWNjb3VudC9uYW1lc3BhY2UiOiJ3ZWJhcHBzIiwia3ViZXJuZXRlcy5pby9zZXJ2aWNlYWNjb3VudC9zZWNyZXQubmFtZSI6Im15c2VjcmV0bmFtZSIsImt1YmVybmV0ZXMuaW8vc2VydmljZWFjY291bnQvc2VydmljZS1hY2NvdW50Lm5hbWUiOiJqZW5raW5zIiwia3ViZXJuZXRlcy5pby9zZXJ2aWNlYWNjb3VudC9zZXJ2aWNlLWFjY291bnQudWlkIjoiMDU1ODk4YjItMzEzOC00NWQ5LTg5ZWYtZWFkOTlhMTg5YzdjIiwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OndlYmFwcHM6amVua2lucyJ9.PSg95aeQkEGbqQG-BXSs_6HxCOngMvt4i1DnVmaA6zJ009qYu8nTLbDaP6hXiTxZximaDGEgXj5EmDKlsm2KOI79eH5pm-BfesQ6jjyuOyb6WEad4iG6DN0PQ7WSyHAj8-lZ_fIV1YHLXEQd1Kp77xHzMC03CwPQ7zKQlR_gfH7dO-bDHZuBP8zldfBXVyx5--AOCyDyqRybzlD8x_wSQj3i4hDLypSZhIgmORh8JIKfnSibshgAnM-prKDbwU-HK0WAP1S0eytekChButS5LqSpvtRPrRNP8gD6DwvuAI4plOCkycPwGPKZE--EjtcSpH3mkGnfQRhE6HzTgCq-Cg
+
+manage Jenkins - cred - global - add credential - type secret text - copy n paste token n id k8-cred  n save it 
+
+Jenkins - pipeline syntax- withKubeConfig-configure Kubernetes cli (kubectl)
+
+credentials - k8-cred 
+Kubernetes server endpoint:     https://10.142.0.3:6443 // cat /home/ubuntu/.kube/config
+ClusterName : kubernetes
+Namespace :  webapps
+>>> Generate pipeline script 
+
+withKubeConfig(caCertificate: '', clusterName: 'kubernetes', contextName: '', credentialsId: 'k8-cred', namespace: 'webapps', restrictKubeConfigAccess: false, serverUrl: 'https://10.142.0.3:6443') {
+    // some block
+}
+
+-------------------------------------------------------
+
+>> create a ubuntu vm   for monitoring 
+
+
+
+prometheous runs on port 9090
+
+1) then first install Prometheus :- 
+----------------------------------------
+
+LINK : https://prometheus.io/download/  
+
+copy link on the Linux distribution : https://github.com/prometheus/prometheus/releases/download/v3.5.0/prometheus-3.5.0.linux-amd64.tar.gz
+
+$ wget https://github.com/prometheus/prometheus/releases/download/v3.5.0/prometheus-3.5.0.linux-amd64.tar.gz
+
+$ tar -xzvf prometheus-3.5.0.linux-amd64.tar.gz
+
+curl ip:9090  // prometheous runs on port 9090
+
+script:
+---------
+$ vi install_prometheus.sh
+sudo apt update -y
+wget https://github.com/prometheus/prometheus/releases/download/v3.5.0/prometheus-3.5.0.linux-amd64.tar.gz
+tar -xzvf prometheus-3.5.0.linux-amd64.tar.gz
+rm prometheus-3.5.0.linux-amd64.tar.gz
+cd prometheus-3.5.0.linux-amd64/
+./prometheus &    ## this job will run in subshell created by script not in interactive bash shell
+sudo lsof -i :9090
+
+
+$ chmod +x install_prometheus.sh
+$ ./install_prometheus.sh
+
+
+2) install Grafana
+-------------------------- 
+
+Grafana PORT : 3000
+LINK: https://grafana.com/grafana/download
+
+script:
+-------
+
+$ vi install_grafana.h
+sudo apt-get install -y adduser libfontconfig1 musl
+wget https://dl.grafana.com/enterprise/release/grafana-enterprise_12.1.0_amd64.deb
+sudo dpkg -i grafana-enterprise_12.1.0_amd64.deb
+sudo /bin/systemctl start grafana-server
+
+
+$ chmod +x install_grafana.sh
+$ ./install_grafana.sh
+
+
+1. Go to connections - data sources - add new data source - click on Prometheus - Prometheus server url = http://34.85.131.58:9090/ and save and test.
+2. + Import dashboard - paste id 7587 ( search in google - dashboard blackbox) and add data source --> Prometheus
+
+3. # go to google and search node exporter dashboard 
+    NODE EXPORTER DASHBOARD ID : 1860
+
++ Import dashboard - paste id 1860  and add data source --> prometheus
+
+
+
+
+
+
+3. Install blackbox_exporter to monitor the website 
+--------------------------------------------------------
+
+PORT : 9115
+
+script:
+-------
+
+$ vi install_blackbox_exporter.sh
+wget https://github.com/prometheus/blackbox_exporter/releases/download/v0.27.0/blackbox_exporter-0.27.0.linux-amd64.tar.gz
+tar -xzvf blackbox_exporter-0.27.0.linux-amd64.tar.gz
+rm blackbox_exporter-0.27.0.linux-amd64.tar.gz
+cd blackbox_exporter-0.27.0.linux-amd64/
+./Blackbox exporter &
+
+$ chmod +x  install_blackbox_exporter.sh
+$ ./install_blackbox_exporter.sh
+
+// Now go to GitHub https://github.com/prometheus/blackbox_exporter and copy
+
+scrape_configs:
+  - job_name: 'blackbox'
+    metrics_path: /probe
+    params:
+      module: [http_2xx]  # Look for a HTTP 200 response.
+    static_configs:
+      - targets:
+        - http://prometheus.io    # Target to probe with http.
+        - https://prometheus.io   # Target to probe with https.
+        - http://example.com:8080 # Target to probe with http on port 8080.
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 127.0.0.1:9115  # The blackbox exporter's real hostname:port which is http://34.85.131.58:9115/
+
+NOw edit some changes , 
+1) in the replacement put blackbox public ip and port i.e http://34.85.131.58:9115/
+2) under static_configs:
+      - targets:   
+            - http://34.86.134.40:30087   # put kubeernetes hosted website and nodeport 
+
+3) open Prometheus config file which is prometheus.yml
+
+
+$ vi /home/ubuntu/prometheus-3.5.0.linux-amd64/prometheus.yml
+
+[] paste under scrape_configs:
+                  - job_name: "Prometheus"
+                    static_configs:
+                         - targets: ["localhost:9090"]
+                           labels:
+                              app: "prometheus"
+
+ 
+paste here ---->   - job_name: 'blackbox'
+                     metrics_path: /probe
+                     params:
+                       module: [http_2xx]  # Look for a HTTP 200 response.
+                     static_configs:
+                       - targets:
+                         - http://prometheus.io    # Target to probe with http.
+                         - http://34.86.134.40:30087 # put kubernetes hosted website public ip and nodeport 
+                         - http://example.com:8080 
+                     relabel_configs:
+                         - source_labels: [__address__]
+                           target_label: __param_target
+                         - source_labels: [__param_target]
+                           target_label: instance
+                         - target_label: __address__
+                           replacement: 34.85.131.58:9115 # The blackbox exporter's real public hostip:port.
+
+wq
+
+$ pgrep prometheus  # get job id
+  1159
+
+$ kill -9 1159    # kill Prometheus job
+
+$ /home/ubuntu/prometheus-3.5.0.linux-amd64/prometheus &  ## Prometheus is the executable and & is to send the job background
+
+
+------------------------------------------------
+
+
+Now system level monitoring for Jenkins --(NODE EXPORTER PORT : 9100
+
+- install Jenkins plugin : Prometheus - RESTART
+- got to manage Jenkins -system-Prometheus to select metrics -- usually no changes required
+
+Go to Jenkins server VM  machine and download node exporter 
+
+script.sh
+----------------
+$ vi install_node_exporter.sh
+wget https://github.com/prometheus/node_exporter/releases/download/v1.9.1/node_exporter-1.9.1.linux-amd64.tar.gz
+tar -xzvf node_exporter-1.9.1.linux-amd64.tar.gz
+rm node_exporter-1.9.1.linux-amd64.tar.gz
+cd node_exporter-1.9.1.linux-amd64/
+./node_exporter &
+pgrep node_exporter
+
+$ chmod +x  install_node_exporter.sh
+$ ./install_node_exporter.sh
+
+>> NOW go to monitoring server and edit Prometheus config file:
+
+$ vi /home/ubuntu/prometheus-3.5.0.linux-amd64/prometheus.yml
+
+
+scrape_configs:
+- job_name: 'node_exporter'
+  static_configs:
+  - targets: ["34.145.212.217:9100"]   # we want to monitor jenkins so Jenkins public ip n node_exporter port ; dont put http://
+
+- job_name: 'jenkins'
+  metrics_path: '/prometheus'
+  static_configs:
+  - targets: ["34.145.212.217:8080"]   # we want to monitor jenkins so Jenkins public ip n Jenkins port ; dont put http://
+
+
+:wq
+
+$ pgrep prometheus  # get job id
+  1159
+
+$ kill -9 1159    # kill Prometheus job
+
+$ /home/ubuntu/prometheus-3.5.0.linux-amd64/prometheus &  ## Prometheus is the executable and & is to send the job background.
+
+# go tot Prometheus url and check targets for node_exporter 
+
+
+install node exporter dashboard 
+
+------------------------
+# go to google and search node exporter dashboard 
+NODE EXPORTER DASHBOARD ID : 1860
+
++ Import dashboard - paste id 1860  and add data source --> prometheus
+
+
+
+===============================================================================
+
+cat prometheus.yml  > full file
+
+
+# my global config
+global:
+  scrape_interval: 15s # Set the scrape interval to every 15 seconds. Default is every 1 minute.
+  evaluation_interval: 15s # Evaluate rules every 15 seconds. The default is every 1 minute.
+  # scrape_timeout is set to the global default (10s).
+
+# Alertmanager configuration
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+          # - alertmanager:9093
+
+# Load rules once and periodically evaluate them according to the global 'evaluation_interval'.
+rule_files:
+  # - "first_rules.yml"
+  # - "second_rules.yml"
+
+# A scrape configuration containing exactly one endpoint to scrape:
+# Here it's Prometheus itself.
+scrape_configs:
+  # The job name is added as a label `job=<job_name>` to any timeseries scraped from this config.
+  - job_name: "prometheus"
+
+    # metrics_path defaults to '/metrics'
+    # scheme defaults to 'http'.
+
+    static_configs:
+      - targets: ["localhost:9090"]
+       # The label name is added as a label `label_name=<label_value>` to any timeseries scraped from this config.
+        labels:
+          app: "prometheus"
+
+  - job_name: 'node_exporter'
+    static_configs:
+      - targets: ["35.194.93.136:9100"] #  monitor jenkins so jenkins ip n node_exporter port
+
+  - job_name: 'jenkins'
+    metrics_path: '/prometheus'
+    static_configs:
+      - targets: ["35.194.93.136:8080"] # jenkins ip n port
+
+
+  - job_name: 'blackbox'
+    metrics_path: /probe
+    params:
+      module: [http_2xx]  # Look for a HTTP 200 response.
+    static_configs:
+      - targets:
+        - http://prometheus.io    # Target to probe with http.
+        - http://34.85.131.58:30087 # kubernetes pubip:nodeport
+        - http://example.com:8080 # Target to probe with http on port 8080.
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 34.86.134.40:9115 # The blackbox exporter's real hostname:port.
+
+
+
+=================
+Plugin : Multibranch Scan Webhook Trigger
+
+
+sample multibranch code :
+
+pipeline {
+    agent none
+
+    stages {
+        stage('Run on DEVELOPMENT') {
+            when {
+                branch 'DEVELOPMENT'
+            }
+            agent {
+                label 'PROD'
+            }
+            steps {
+                echo "Code pushed to DEVELOPMENT branch"
+                echo "Running job on PROD agent"
+                // Insert your build/deploy steps here
+            }
+        }
+
+        stage('Run on DEVELOPMENT') {
+            when {
+                branch 'DEVELOPMENT'
+            }
+            agent {
+                label 'DEV'
+            }
+            steps {
+                echo "Code pushed to DEVELOPMENT branch"
+                echo "Running job on DEV agent"
+                // Insert your build/test steps here
+            }
+        }
+    }
+
+git add .; git commit --allow-empty -m "empty" ; git push origin DEVELOPMENT
+
+it
+
+
+
+LINUX 
+-----
+ mount - to mount ;; umount = unmount   // cat /etc/mtab ;; cat /proc/mounts  // blkid -block device attributes; lsblk -f
+$ mount 
+
+$ mount -l  
+
+$ mount | grep nvme  # The disk is an NVMe SSD   with xfs filesystem
+
+# NVMe here is a protocol, not the physical disk
+NVMe is a modern protocol designed for high-speed SSD access over PCIe.
+
+AWS Nitro instances use NVMe drivers to expose EBS volumes — even though the actual EBS volume is network-attached, not a literal NVMe SSD in your server.
+
+The OS just sees /dev/nvme0n1 and treats it like a local NVMe disk.
+
+
+$ lsblk
+NAME        MAJ:MIN RM  SIZE RO TYPE MOUNTPOINTS
+nvme0n1     259:0    0   10G  0 disk
+├─nvme0n1p1 259:1    0    1M  0 part
+├─nvme0n1p2 259:2    0  200M  0 part /boot/efi
+├─nvme0n1p3 259:3    0    1G  0 part /boot
+└─nvme0n1p4 259:4    0  8.8G  0 part /
+nvme1n1     259:5    0    5G  0 disk  ---------- additional ebs volume added 
+
+
+$ df //  file system disk space
